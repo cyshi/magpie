@@ -1,0 +1,198 @@
+name: Magpie Community
+on:
+  push:
+    branches: [dev]
+    paths: [community/review.json, community/version]
+
+permissions:
+  contents: read
+concurrency:
+  group: magpie-community-release
+  cancel-in-progress: false
+jobs:
+  plan:
+    if: github.repository == 'cyshi/magpie' && github.actor == 'cyshi'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      candidate: ${{ steps.plan.outputs.candidate }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        name: Validate the review and select isolated fixes
+        env:
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          gh auth setup-git
+          python3 community/plan.py
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.candidate != ''
+        with:
+          name: source-plan
+          path: plan/
+          retention-days: 5
+          if-no-files-found: error
+
+  mac:
+    needs: plan
+    if: needs.plan.outputs.candidate != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [test, package]
+    runs-on: macos-26-intel
+    timeout-minutes: 100
+    env:
+      CANDIDATE: ${{ needs.plan.outputs.candidate }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: source-plan
+          path: plan
+      - name: Check the candidate
+        run: |
+          if [ "$CANDIDATE" != "$GITHUB_SHA" ]; then
+            git fetch plan/source.bundle refs/heads/reviewed
+            test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE"
+            git checkout --detach "$CANDIDATE"
+          fi
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$(cat community/version)" = "$VERSION"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Test the updater and affected UI packages
+        if: matrix.check == 'test'
+        run: |
+          umask 022
+          go test -timeout 25m ./internal/update
+          go test -tags cyshi -run '^TestCommunityRelease$' ./internal/update
+          for target in gui tui; do
+            if ! git diff --quiet "$GITHUB_SHA" HEAD -- "internal/$target/"; then
+              go test -timeout 35m "./internal/$target"
+            fi
+          done
+      - name: Package Apple Silicon and inspect both copies
+        if: matrix.check == 'package'
+        run: bash community/mac.sh
+      - uses: actions/upload-artifact@v4
+        if: matrix.check == 'package'
+        with:
+          name: checked-mac
+          path: dist/
+          retention-days: 5
+          compression-level: 0
+          if-no-files-found: error
+
+  sign:
+    needs: [plan, mac]
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: checked-mac
+          path: dist
+      - name: Verify hashes and version
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          cd dist
+          test "$(head -1 SHA256SUMS)" = "# magpie community $VERSION"
+          sha256sum -c --strict SHA256SUMS
+      - uses: actions/attest@v4
+        id: proof
+        with:
+          subject-path: dist/*
+      - run: cp "${{ steps.proof.outputs.bundle-path }}" dist/SHA256SUMS.sig
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-mac
+          path: dist/
+          compression-level: 0
+          retention-days: 5
+          if-no-files-found: error
+
+  verify:
+    needs: [plan, sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-mac
+          path: dist
+      - name: Accept the genuine proof and refuse an altered release
+        env:
+          COMMUNITY_ARTIFACTS: ${{ github.workspace }}/dist
+          COMMUNITY_VERSION: ${{ needs.plan.outputs.version }}
+        run: go test -count=1 -tags 'cyshi nogui' -run '^TestCommunityRelease$' ./internal/update
+
+  publish:
+    needs: [plan, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: source-plan
+          path: plan
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-mac
+          path: dist
+      - name: Validate remote draft and publish as Latest
+        env:
+          CANDIDATE: ${{ needs.plan.outputs.candidate }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          python3 community/publish.py
+
+  live:
+    needs: [plan, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Read and authenticate the public release via the community updater
+        env:
+          COMMUNITY_LIVE: ${{ needs.plan.outputs.version }}
+        run: go test -count=1 -tags 'cyshi nogui' -run '^TestCommunityRelease$' ./internal/update

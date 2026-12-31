@@ -56,6 +56,9 @@ func signedRequired(version string) bool {
 // doesn't name. A release that must be signed and isn't, whose signature
 // fails, or whose feed hash differs from the signed one is an error.
 func (rel *Release) verify() error {
+	if community {
+		return rel.verifyCommunity()
+	}
 	if rel.Signed == nil {
 		if signedRequired(rel.Version) {
 			return fmt.Errorf("release %s is not signed; not installed", rel.Version)

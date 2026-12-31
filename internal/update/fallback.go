@@ -37,7 +37,7 @@ import (
 // signature as any other release is.
 
 // releaseRepo is where releases are published.
-const releaseRepo = "yetone/magpie-releases"
+var releaseRepo = "yetone/magpie-releases"
 
 // feedWait is how long the feed has to answer when GitHub stands behind
 // it: a network that drops usemagpie.ai's packets would otherwise hold
@@ -68,14 +68,14 @@ func fallsBack(ctx context.Context) bool {
 // try at the feed: Settings' GitHub only, on the default feed, on every
 // channel (Stable's and Daily's pick read from GitHub too).
 func githubOnly() bool {
-	return Feed() == siteFeed && Source() == settings.UpdateSourceGitHub
+	return community || (Feed() == siteFeed && Source() == settings.UpdateSourceGitHub)
 }
 
 // githubLatest is channel's release as GitHub gives it, verified: the
 // newest on every version (""), the pick GitHub keeps on Stable or Daily.
 func githubLatest(ctx context.Context, lang, channel string) (*Release, error) {
 	want := ""
-	if channel != "" {
+	if !community && channel != "" {
 		v, err := githubPick(ctx, channel)
 		if err != nil {
 			return nil, err
