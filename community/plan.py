@@ -51,6 +51,17 @@ def prepare():
     v = version.read_text().strip()
     require(re.fullmatch(r'0\.1\.8129-cyshi\.[1-9]\d*', v), 'Unexpected community version')
     changes = git('diff', '--name-only', before, sha).splitlines()
+    control = {'.github/workflows/community.yml', 'community/checklive/main.go',
+               'community/plan.py', 'community/publish.py', 'community/README.md',
+               'internal/update/community_test.go'}
+    if changes and set(changes) <= control:
+        last = git('rev-parse', 'refs/tags/v' + v + '^{commit}')
+        require(ancestor(last, sha) and set(git('diff', '--name-only', last, sha).splitlines())
+                <= control | {receipt}, 'Public check requires the released updater')
+        with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+            print('version=' + v, file=out)
+            print('live_only=true', file=out)
+        return
     for_review = changes == [receipt]
     data = json.loads(Path(receipt).read_text())
     build = True
@@ -80,7 +91,7 @@ def prepare():
         build = bool(fixes)
         if build:
             last = git('rev-parse', 'refs/tags/v' + v + '^{commit}')
-            require(ancestor(last, sha) and not git('diff', '--name-only', last, sha, '--', '.', ':(exclude)community/review.json'),
+            require(ancestor(last, sha) and set(git('diff', '--name-only', last, sha).splitlines()) <= control | {receipt},
                     'Unreleased development changes')
             summary = []
             for k in commits:

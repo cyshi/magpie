@@ -3,7 +3,6 @@
 package update
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,15 +41,6 @@ func TestCommunityRelease(t *testing.T) {
 		r.Version += ".1"
 		if r.verify() == nil {
 			t.Fatal("retagged update accepted")
-		}
-	}
-	if v := os.Getenv("COMMUNITY_LIVE"); v != "" {
-		rel, err := Latest(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if rel.Version != v || rel.Assets["magpie-darwin-arm64.zip"].SHA256 == "" {
-			t.Fatal("wrong published release")
 		}
 	}
 }

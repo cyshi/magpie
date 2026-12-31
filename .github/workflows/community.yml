@@ -2,7 +2,7 @@ name: Magpie Community
 on:
   push:
     branches: [dev]
-    paths: [community/review.json, community/version]
+    paths: [community/review.json, community/version, community/checklive/main.go]
 
 permissions:
   contents: read
@@ -19,6 +19,7 @@ jobs:
     outputs:
       candidate: ${{ steps.plan.outputs.candidate }}
       version: ${{ steps.plan.outputs.version }}
+      live_only: ${{ steps.plan.outputs.live_only }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -151,7 +152,52 @@ jobs:
         env:
           COMMUNITY_ARTIFACTS: ${{ github.workspace }}/dist
           COMMUNITY_VERSION: ${{ needs.plan.outputs.version }}
+        run: go test -count=1 -tags 'cyshi nogui' -run '^TestCommunityRelease
+  publish:
+    needs: [plan, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: source-plan
+          path: plan
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-mac
+          path: dist
+      - name: Validate remote draft and publish as Latest
+        env:
+          CANDIDATE: ${{ needs.plan.outputs.candidate }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          python3 community/publish.py
+
+  live:
+    needs: [plan, publish]
+    if: always() && needs.plan.result == 'success' && (needs.publish.result == 'success' || needs.plan.outputs.live_only == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Read and authenticate the public release via the community updater
+        env:
+          COMMUNITY_LIVE: ${{ needs.plan.outputs.version }}
         run: go test -count=1 -tags 'cyshi nogui' -run '^TestCommunityRelease$' ./internal/update
+ ./internal/update
 
   publish:
     needs: [plan, verify]
@@ -183,6 +229,7 @@ jobs:
 
   live:
     needs: [plan, publish]
+    if: always() && needs.plan.result == 'success' && (needs.publish.result == 'success' || needs.plan.outputs.live_only == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -195,4 +242,4 @@ jobs:
       - name: Read and authenticate the public release via the community updater
         env:
           COMMUNITY_LIVE: ${{ needs.plan.outputs.version }}
-        run: go test -count=1 -tags 'cyshi nogui' -run '^TestCommunityRelease$' ./internal/update
+        run: go run -tags 'cyshi nogui' ./community/checklive
