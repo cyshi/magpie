@@ -1,4 +1,4 @@
-// Command checklive verifies the public channel outside the offline unit suite.
+// Command checklive verifies the public release and both update URLs outside the offline unit suite.
 package main
 
 import (
